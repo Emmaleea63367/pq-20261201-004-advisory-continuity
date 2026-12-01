@@ -128,6 +128,21 @@ def exercise(root, case):
         }, delta=6)
         need([row["id"] for row in withdrawal["targets"]] == ["public-copy"],
              "acceptance", "后续公告不能定位实际受影响的公开件")
+        effects = call("auditor", "catalogue-changes", {}, delta=6)
+        need(effects["sequence"] == 2
+             and effects["notices"] == [
+                 {"id": case["later_notice"]["id"], "revision": 1, "change": "added", "fields": []}]
+             and {row["release"]: row["state"] for row in effects["releases"]}
+             == {"public-copy": "superseded", "partner-copy": "revalidated"},
+             "acceptance", "公告批次没有正确指出改变与保留的发行判断")
+        unaffected = call("publisher", "check-release", {"id": "partner-copy"}, delta=6)
+        need(unaffected["active"]
+             and unaffected["assessment"]["catalogue_basis"]["state"] == "revalidated",
+             "acceptance", "无关渠道没有凭既有扫描结论继续交付")
+        again = call("publisher", "export-release", {"id": "partner-copy"}, delta=6)
+        need(verify(again, expected=clear_partner["digest"], channel="partner-review")["files"]
+             == ["captions/main.txt", "production/worksheet.txt"],
+             "acceptance", "无关渠道在新公告批次下交付内容发生变化")
         withdrawn = call("admin", "withdraw-affected", {
             "id": "stop-public",
             "channel": "public-web",
@@ -147,6 +162,7 @@ def exercise(root, case):
             "separate_partner_release": clear_partner["id"],
             "verified_public_files": transfer["files"],
             "withdrawn": status["id"],
+            "partner_channel_continues": unaffected["active"],
             "audit_entries": inspection["journal"]["number"],
         }
 

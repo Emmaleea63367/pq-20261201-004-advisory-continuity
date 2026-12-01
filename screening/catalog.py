@@ -8,6 +8,12 @@ from .package import COMPONENT_ROLES, version
 
 LEVELS = ("low", "moderate", "high", "critical")
 FAMILIES = ("input-validation", "unsafe-default", "information-disclosure", "lifecycle")
+SUBSTANCE_FIELDS = ("status", "severity", "ranges", "roles", "features", "backports")
+
+
+def substance(notice):
+    """公告中影响发行判断的实质内容（说明文字与版次除外）。"""
+    return {key: notice[key] for key in SUBSTANCE_FIELDS}
 
 
 def _interval(value):

@@ -159,5 +159,6 @@ class RepairAndAudit(unittest.TestCase):
         self.assertEqual(result["initial_public_blockers"], 3)
         self.assertEqual(result["verified_public_files"], ["captions/main.txt"])
         self.assertEqual(result["withdrawn"], "public-copy")
+        self.assertTrue(result["partner_channel_continues"])
         self.assertGreaterEqual(result["audit_entries"], 20)
         self.assertTrue(DEFAULT_CASE.is_file())

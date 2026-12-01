@@ -53,6 +53,7 @@ READ_COMMANDS = {
     "affected-builds": ({"analyst", "auditor", "security"}, planning.affected_builds),
     "package-surface": (ROLE_NAMES, inspection.package_surface),
     "catalogue-impact": ({"security", "analyst", "auditor"}, inspection.catalogue_impact),
+    "catalogue-changes": ({"security", "analyst", "auditor"}, inspection.catalogue_changes),
     "repair": (ROLE_NAMES, repair.show),
     "repairs": (ROLE_NAMES, repair.search),
     "review-queue": (ROLE_NAMES, reporting.review_queue),

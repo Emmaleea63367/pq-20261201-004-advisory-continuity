@@ -25,24 +25,124 @@ def _decision_state(desk, scan, finding, at):
             "exception": exception}
 
 
+def _conclusion(finding):
+    """发现的发行判断内容，不含公告版次等时点标记。"""
+    return {
+        "category": finding["category"],
+        "subject": finding["subject"],
+        "severity": finding["severity"],
+        "blocking": finding["blocking"],
+        "waivable": finding["waivable"],
+        "evidence": {key: value for key, value in finding["evidence"].items() if key != "notice_revision"},
+    }
+
+
+def _conclusion_changes(former, current):
+    def identity(item):
+        return item["category"], item["subject"], item["evidence"].get("advisory", "")
+
+    before = {identity(item): item for item in former}
+    after = {identity(item): item for item in current}
+    changes = []
+    for key in sorted(before.keys() | after.keys()):
+        old, new = before.get(key), after.get(key)
+        entry = {"category": key[0], "subject": key[1], "advisory": key[2] or None}
+        if new is None:
+            changes.append({**entry, "change": "withdrawn", "before": old["id"], "after": None})
+        elif old is None:
+            changes.append({**entry, "change": "added", "before": None, "after": new["id"]})
+        else:
+            left, right = _conclusion(old), _conclusion(new)
+            if left != right:
+                aspects = sorted(name for name in left if left[name] != right[name])
+                changes.append({**entry, "change": "changed", "before": old["id"],
+                                "after": new["id"], "aspects": aspects})
+    return changes
+
+
+def _stale_exceptions(desk, scan, findings, notices, at):
+    current = {notice["id"]: notice for notice in notices}
+    stale = []
+    for finding in findings:
+        evidence = finding["evidence"]
+        advisory = evidence.get("advisory")
+        if advisory is None:
+            continue
+        exception = review.effective_exception(desk, scan, finding["id"], at)
+        if exception is None:
+            continue
+        row = desk.row("SELECT body FROM advisories WHERE id=? AND revision=?",
+                       advisory, evidence["notice_revision"])
+        latest = current.get(advisory)
+        former = json.loads(row["body"]) if row is not None else None
+        if (former is None or latest is None
+                or catalog.substance(former) != catalog.substance(latest)):
+            stale.append({
+                "finding": finding["id"],
+                "exception": exception["id"],
+                "advisory": advisory,
+                "from_revision": evidence["notice_revision"],
+                "to_revision": latest["revision"] if latest is not None else None,
+            })
+    return stale
+
+
+def catalogue_basis(desk, scan, feed, at):
+    """核对既有扫描结论在指定公告批次下是否仍然成立。"""
+    stored = json.loads(scan["result"])
+    basis = {
+        "scan_sequence": stored["catalogue"],
+        "scan_digest": stored["catalogue_digest"],
+        "current_sequence": feed["sequence"],
+        "current_digest": feed["digest"],
+    }
+    if feed["sequence"] == stored["catalogue"]:
+        return {**basis, "state": "current", "usable": True, "changes": [], "exceptions_recheck": []}
+    pkg, bundle = package.load(desk, scan["package"], scan["package_revision"])
+    rule = policy.read(desk, scan["channel"], scan["policy_revision"])
+    notices = catalog.as_of(desk, feed["sequence"])
+    current = detect.evaluate(pkg, bundle, scan["channel"], rule, feed, notices)
+    changes = _conclusion_changes(stored["findings"], current["findings"])
+    recheck = _stale_exceptions(desk, scan, stored["findings"], notices, at)
+    return {
+        **basis,
+        "state": "superseded" if changes else "revalidated",
+        "usable": not changes and not recheck,
+        "changes": changes,
+        "exceptions_recheck": recheck,
+    }
+
+
 def assess(desk, scan, at):
     result = json.loads(scan["result"])
     rule = policy.read(desk, scan["channel"])
     feed = catalog.head(desk)
     reasons = []
+    basis = None
     if rule["revision"] != scan["policy_revision"]:
         reasons.append("policy-updated")
-    if feed is None or feed["sequence"] != scan["catalog_sequence"]:
+    if feed is None:
         reasons.append("catalogue-updated")
-    if feed is None or not 0 <= at - feed["received_at"] < rule["catalog_max_age"]:
         reasons.append("catalogue-out-of-date")
+    else:
+        basis = catalogue_basis(desk, scan, feed, at)
+        if basis["state"] == "superseded":
+            reasons.append("catalogue-updated")
+        if not 0 <= at - feed["received_at"] < rule["catalog_max_age"]:
+            reasons.append("catalogue-out-of-date")
     if not 0 <= at - scan["checked_at"] < rule["scan_max_age"]:
         reasons.append("scan-out-of-date")
     decisions = [_decision_state(desk, scan, item, at) for item in result["findings"]]
+    if basis is not None:
+        recheck = {item["finding"] for item in basis["exceptions_recheck"]}
+        for item in decisions:
+            if item["finding"] in recheck and item["exception"] is not None:
+                item["state"] = "awaits-re-review"
+                item["exception"] = None
     active = [item["finding"] for item in decisions if item["state"] not in {"notice", "excepted"}]
     return {"scan": scan["id"], "package": scan["package"], "channel": scan["channel"],
             "eligible": not reasons and not active, "stale_reasons": reasons,
-            "blocking": active, "decisions": decisions}
+            "blocking": active, "decisions": decisions, "catalogue_basis": basis}
 
 
 def status(desk, actor, at, body):

@@ -154,11 +154,65 @@ def catalogue_impact(desk, actor, at, body):
             "package": row["package"], "release": row["id"], "revision": pkg["revision"],
             "current_scan_evidence": gate["eligible"],
             "recheck_reasons": gate["stale_reasons"],
+            "basis": gate["catalogue_basis"]["state"],
             "newly_blocking": sorted(current - former),
             "no_longer_blocking": sorted(former - current),
             "still_blocking": sorted(former & current),
         })
     return {"items": records, "next": rows[limit - 1]["package"] if len(rows) > limit else None}
+
+
+def catalogue_changes(desk, actor, at, body):
+    """查明一次公告批次登记具体改变了哪些发行判断。"""
+    fields(body, (), ("sequence", "channel", "after", "limit"))
+    from . import release
+    if "sequence" in body:
+        feed = desk.find("SELECT * FROM catalogue WHERE sequence=?",
+                         (integer(body["sequence"], "公告批次", 1),), "公告批次")
+    else:
+        feed = desk.row("SELECT * FROM catalogue ORDER BY sequence DESC LIMIT 1")
+        need(feed is not None, "missing", "尚无可用公告基线")
+    channel = body.get("channel")
+    if channel is not None:
+        identifier(channel, "发行渠道")
+        actor.require_scope(channel)
+    else:
+        need(actor.channel is None, "scope", "跨渠道核对需要全局权限")
+    limit = integer(body.get("limit", 30), "发布件数量", 1, 100)
+    after = identifier(body["after"], "发布件游标") if "after" in body else ""
+    notices = []
+    for item in json.loads(feed["body"])["notices"]:
+        entry = {"id": item["id"], "revision": item["revision"]}
+        prior = desk.row("SELECT body FROM advisories WHERE id=? AND revision=?",
+                         item["id"], item["revision"] - 1)
+        if prior is None:
+            notices.append({**entry, "change": "added", "fields": []})
+            continue
+        changed = sorted(key for key in catalog.SUBSTANCE_FIELDS
+                         if json.loads(prior["body"])[key] != item[key])
+        notices.append({**entry, "change": "substance" if changed else "wording", "fields": changed})
+    where = "retired_at IS NULL AND id>?"
+    arguments = [after]
+    if channel is not None:
+        where += " AND channel=?"
+        arguments.append(channel)
+    rows = desk.rows(f"SELECT * FROM releases WHERE {where} ORDER BY id LIMIT ?", *arguments, limit + 1)
+    items = []
+    for row in rows[:limit]:
+        scan = detect.details(desk, actor, row["scan"])
+        basis = release.catalogue_basis(desk, scan, feed, at)
+        items.append({
+            "release": row["id"],
+            "channel": row["channel"],
+            "package": row["package"],
+            "scan": scan["id"],
+            "state": basis["state"],
+            "usable": basis["usable"],
+            "changes": basis["changes"],
+            "exceptions_recheck": basis["exceptions_recheck"],
+        })
+    return {"sequence": feed["sequence"], "digest": feed["digest"], "notices": notices,
+            "releases": items, "next": items[-1]["release"] if len(rows) > limit else None}
 
 
 def package_surface(desk, actor, _at, body):
